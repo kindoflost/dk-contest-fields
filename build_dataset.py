@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an anonymized dataset of real DraftKings contest fields (read-only on sources).
+"""Build a dataset without usernames of real DraftKings contest fields (read-only on sources).
 
 Usage: python3 build_dataset.py [DATA_ROOT] [OUT_DIR] [--shard I/N]
   DATA_ROOT default: ../optimization-fantasy   (contains NHL/NFL/NBA/testing/<MMDDYYYY>[big|small]/)
@@ -13,7 +13,7 @@ import csv, glob, hashlib, io, os, re, shutil, sys, zipfile, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', 'optimization-fantasy'))
 OUT = HERE
-SPORTS = ['NBA', 'NFL', 'NHL']          # alphabetical -> deterministic user numbering
+SPORTS = ['NBA', 'NFL', 'NHL']
 DATE_RE = re.compile(r'^(\d{2})(\d{2})(\d{4})(big|small)?$')
 ENTRY_RE = re.compile(r'^(.*?)\s*\((\d+)/(\d+)\)\s*$')
 TIER_RE = re.compile(r'^(\d+)(?:st|nd|rd|th)(?:\s*-\s*(\d+)(?:st|nd|rd|th))?\t\$([\d,]+(?:\.\d+)?)\s*$')
@@ -212,23 +212,20 @@ def parse_contest(c, record):
     return entries, plist, maxes
 
 
-def assign_users(order):
-    """Pass 1 (cheap, no writes): number users in first-seen order over the sorted contests.
-    The mapping is rebuilt in memory on every run (deterministic) and never stored."""
-    user_ids, own_hits = {}, set()
+def collect_users(order):
+    """Pass 1 (cheap, no writes): every username, in memory only, for the self-check."""
+    names, own_hits = set(), set()
     for c in order:
         entries, _, _ = parse_contest(c, record=True)
         c['n_entries'] = len(entries)
         for e in entries:
-            u = e[1]
-            if u not in user_ids:
-                user_ids[u] = f'user{len(user_ids) + 1}'
-                if OWN_RE.search(u):
-                    own_hits.add(u)
-    return user_ids, own_hits
+            names.add(e[1])
+            if OWN_RE.search(e[1]):
+                own_hits.add(e[1])
+    return names, own_hits
 
 
-def write_slice(order, user_ids, lo, hi, first):
+def write_slice(order, lo, hi, first):
     """Pass 2: write contests order[lo:hi]. `first` -> truncate + header, else append."""
     os.makedirs(os.path.join(OUT, 'salaries'), exist_ok=True)
     mode = 'w' if first else 'a'
@@ -257,8 +254,9 @@ def write_slice(order, user_ids, lo, hi, first):
             # tied entries share the average of the paid positions they span (DraftKings rule)
             for r, n in by_rank.items():
                 pay_cache[r] = sum(pay.get(p, 0.0) for p in range(r, r + n)) / n
+        ids = {}      # numbered per contest, so nobody can be followed from one contest to another
         for rank, uname, eno, mx, pts, lineup in entries:
-            ew.writerow([cid, rank, user_ids[uname], eno, mx, pts, lineup,
+            ew.writerow([cid, rank, ids.setdefault(uname, f'user{len(ids) + 1}'), eno, mx, pts, lineup,
                          money(pay_cache[rank]) if pay is not None else ''])
         for p in plist:
             pw.writerow([cid, p[0], p[1], p[2], p[3]])
@@ -285,26 +283,24 @@ def write_slice(order, user_ids, lo, hi, first):
 
 def report():
     """Counts per sport, computed from the written outputs."""
-    sport_of, st = {}, collections.OrderedDict((sp, dict(contests=0, entries=0, users=set())) for sp in SPORTS)
+    sport_of, st = {}, collections.OrderedDict((sp, dict(contests=0, entries=0)) for sp in SPORTS)
     with open(os.path.join(OUT, 'contests.csv'), newline='', encoding='utf-8') as f:
         for r in csv.DictReader(f):
             sport_of[r['contest_id']] = r['sport']; st[r['sport']]['contests'] += 1
-    allusers = set()
     with open(os.path.join(OUT, 'entries.csv'), encoding='utf-8', newline='') as f:
         next(f)
         for line in f:
             p = line.split(',', 7)
             sp = sport_of[p[0]]
-            st[sp]['entries'] += 1; st[sp]['users'].add(p[2]); allusers.add(p[2])
+            st[sp]['entries'] += 1
     for sp, s in st.items():
-        print(f"  {sp}: contests={s['contests']} entries={s['entries']} unique_users={len(s['users'])}")
+        print(f"  {sp}: contests={s['contests']} entries={s['entries']}")
     print(f"  ALL: contests={sum(s['contests'] for s in st.values())} "
-          f"entries={sum(s['entries'] for s in st.values())} unique_users={len(allusers)}")
+          f"entries={sum(s['entries'] for s in st.values())}")
 
 
-def self_check(user_ids):
+def self_check(names):
     """Fail loudly if any original username survives anywhere in the output folder."""
-    names = set(user_ids)
     anon_re = re.compile(r'^user\d+$')
     vocab = set()
     # vocabulary of legitimate tokens: player names/positions in players.csv, salaries, headers
@@ -353,7 +349,7 @@ def self_check(user_ids):
 
 if __name__ == '__main__':
     # --shard I/N : run slice I (1-based) of N (size-balanced). Slices append to the same files, so a long
-    # build can be split across several short runs; each run rebuilds the identical in-memory user mapping.
+    # build can be split across several short runs; each contest has its own user numbering.
     # The self-check + report run automatically after the last slice. Default: one run (1/1).
     shard, nsh = 1, 1
     if '--shard' in sys.argv:
@@ -362,7 +358,7 @@ if __name__ == '__main__':
     if len(args) > 0: ROOT = os.path.abspath(args[0])
     if len(args) > 1: OUT = os.path.abspath(args[1])
     order = main()
-    users, own = assign_users(order)
+    users, own = collect_users(order)
     tot = sum(len(c['data']) for c in order); acc = 0; cuts = [0]
     for i, c in enumerate(order):
         acc += len(c['data'])
@@ -375,8 +371,8 @@ if __name__ == '__main__':
         lo, hi = map(int, sys.argv[sys.argv.index('--range') + 1].split(':'))
         shard = 2
     if not finish_only:
-        write_slice(order, users, lo, hi, first=(shard == 1))
-        print(f'slice {shard}/{nsh}: contests {lo}..{hi - 1} of {len(order)} written; users in mapping: {len(users)}')
+        write_slice(order, lo, hi, first=(shard == 1))
+        print(f'slice {shard}/{nsh}: contests {lo}..{hi - 1} of {len(order)} written; usernames seen: {len(users)}')
     if finish_only or (shard == nsh and '--range' not in sys.argv):
         print('own-account-like usernames (anonymized like all others):', len(own), sorted(own)[:20])
         print('notes:'); [print('  ', n) for n in notes]

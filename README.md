@@ -1,4 +1,4 @@
-# DraftKings contest-field dataset (anonymized)
+# DraftKings contest-field dataset
 
 Real DraftKings contest standings (every entry's lineup and final points) for NHL, NFL and NBA classic-style slates,
 so you can backtest your own lineups against the *actual* field: where would this lineup have ranked, and what would it have paid?
@@ -31,7 +31,7 @@ DraftKings is a trademark of its owner. The salary files are the slate's public 
 | NFL | 16 | 2026-10-18 .. 2026-11-15 (5 slate dates) | 4,879 .. 416,171 |
 | NHL | 138 | 2026-10-02 .. 2026-11-16 (45 slate dates) | 713 .. 23,781 |
 
-Total 209 contests, about 2.41 million entries, 110,702 distinct (anonymized) users. Dates come from the source folder
+Total 209 contests, about 2.41 million entries. Dates come from the source folder
 name (the day the data was collected), which can differ from the game date for late slates.
 Slates the source folders label "big"/"small" carry that label in `contests.slate`.
 
@@ -50,8 +50,8 @@ Slates the source folders label "big"/"small" carry that label in `contests.slat
 
 ### entries.csv (one row per entry)
 `contest_id, rank, user, entry_no, max_entries, points, lineup, payout`
-- `user`: anonymized `user1`, `user2`, ... One mapping for the whole dataset (all sports and contests), numbered in first-seen order over contests
-  sorted by sport, date, slate, contest id. The same real person is always the same `userN`, so multi-entry behaviour can be followed across contests.
+- `user`: `user1`, `user2`, ... numbered separately in every contest, by first appearance in rank order. `user7` in one contest has
+  nothing to do with `user7` in another, so a person can be followed inside a contest (multi-entry) but not across contests.
 - `entry_no`, `max_entries`: DraftKings' "(n/m)" suffix on the entry name, split out. `m` is the number of entries that user has in that contest.
   Blank for users with a single entry (DraftKings shows no suffix).
 - `points`: final fantasy points. `lineup`: the DraftKings lineup string, unchanged.
@@ -78,7 +78,10 @@ f = e[e.contest_id == cid]; rank = 1 + (f.points > mine).sum(); print(rank, len(
 ```
 
 ## Anonymization
-- DraftKings usernames (the `EntryName` column) are replaced by `userN` at build time. The username -> userN mapping exists only in memory during the build and is never written.
+- DraftKings usernames (the `EntryName` column) are replaced by `userN` at build time, with a new numbering in every contest (since 2026-12-27; earlier files used one numbering for the
+  whole dataset, please replace them). The username -> userN mapping exists only in memory during the build and is never written.
+- This is not full anonymity: ranks, points and lineups are the real ones, so someone who has DraftKings' own standings of a contest can match
+  the rows of that contest to usernames.
 - Usernames are also stripped from the contest source name (only `contest-standings-<id>` is kept); no other column carries a username.
 - The build ends with a self-check over every file in this folder (entries, players, contests, salaries, this README): it fails if any original username appears as a field or token (names equal to a player name or roster token are counted as benign collisions).
   This is a token-level check, not a guarantee against usernames hidden inside longer strings.
@@ -87,4 +90,4 @@ f = e[e.contest_id == cid]; rank = 1 + (f.points > mine).sum(); print(rank, len(
 ## Reproducing
 `python3 build_dataset.py [DATA_ROOT] [OUT_DIR]` reads `<DATA_ROOT>/{NBA,NFL,NHL}/testing/<MMDDYYYY>[big|small]/` (standings `.csv`, standings `.zip`, nested `drive-download-*.zip`
 read in memory; `payouts*.txt`; `DKSalaries*.csv`). Duplicate copies of a contest are collapsed (largest kept).
-On slow disks the build can be split: `--shard I/N` (append slices), `--range LO:HI`, then `--finish` to run the report and self-check. Every run rebuilds the same user numbering.
+On slow disks the build can be split: `--shard I/N` (append slices), `--range LO:HI`, then `--finish` to run the report and self-check.
